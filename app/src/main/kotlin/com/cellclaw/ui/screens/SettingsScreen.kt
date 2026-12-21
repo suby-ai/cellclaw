@@ -390,7 +390,7 @@ fun SettingsScreen(
             Text("Permission Profile", style = MaterialTheme.typography.titleMedium)
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    for (profile in PermissionProfile.entries) {
+                    for (profile in PermissionProfile.entries.filter { it != PermissionProfile.FULL_AUTO }) {
                         val isActive = permissionProfile == profile
                         Row(
                             modifier = Modifier
