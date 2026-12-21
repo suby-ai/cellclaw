@@ -70,7 +70,7 @@ class GeminiProvider @Inject constructor() : Provider {
                     try {
                         val httpRequest = Request.Builder()
                             .url(url)
-                            .addHeader("Content-Type", "application/json")
+                            .addHeader("x-goog-api-key", apiKey)
                             .post(body.toRequestBody("application/json".toMediaType()))
                             .build()
 
