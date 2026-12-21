@@ -22,10 +22,21 @@ class SetupViewModel @Inject constructor(
     private val _selectedProvider = MutableStateFlow(providerManager.activeType())
     val selectedProvider: StateFlow<String> = _selectedProvider.asStateFlow()
 
-    private val _selectedProfile = MutableStateFlow(PermissionProfile.FULL_AUTO)
+    private val initialProfile = try {
+        PermissionProfile.valueOf(appConfig.permissionProfile)
+    } catch (_: Exception) {
+        PermissionProfile.CAUTIOUS
+    }
+
+    private val _selectedProfile = MutableStateFlow(initialProfile)
     val selectedProfile: StateFlow<PermissionProfile> = _selectedProfile.asStateFlow()
 
     val availableProviders: List<ProviderInfo> = providerManager.availableProviders()
+
+    init {
+        autonomyPolicy.applyProfile(initialProfile)
+        appConfig.permissionProfile = initialProfile.name
+    }
 
     fun selectProvider(type: String) {
         _selectedProvider.value = type
