@@ -53,13 +53,15 @@ class AppConfig @Inject constructor(
         get() = prefs.getBoolean("overlay_enabled", false)
         set(value) = prefs.edit().putBoolean("overlay_enabled", value).apply()
 
-    /** Max agent loop iterations. 0 = unlimited. */
+    /** Maximum agent loop iterations. Never unlimited by default. */
     var maxIterations: Int
-        get() = prefs.getInt("max_iterations", 0)
-        set(value) = prefs.edit().putInt("max_iterations", value).apply()
+        get() = prefs.getInt("max_iterations", 8).let {
+            if (it <= 0) 8 else it
+        }
+        set(value) = prefs.edit().putInt("max_iterations", value.coerceIn(1, 20)).apply()
 
     var permissionProfile: String
-        get() = prefs.getString("permission_profile", "FULL_AUTO") ?: "FULL_AUTO"
+        get() = prefs.getString("permission_profile", "CAUTIOUS") ?: "CAUTIOUS"
         set(value) = prefs.edit().putString("permission_profile", value).apply()
 
     var wakeWordEnabled: Boolean
@@ -67,7 +69,7 @@ class AppConfig @Inject constructor(
         set(value) = prefs.edit().putBoolean("wake_word_enabled", value).apply()
 
     var heartbeatEnabled: Boolean
-        get() = prefs.getBoolean("heartbeat_enabled", true)
+        get() = prefs.getBoolean("heartbeat_enabled", false)
         set(value) = prefs.edit().putBoolean("heartbeat_enabled", value).apply()
 
     /** Whether to poll even when there's no active task context. */
