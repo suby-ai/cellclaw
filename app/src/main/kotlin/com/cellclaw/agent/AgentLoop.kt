@@ -1,3 +1,4 @@
+
 package com.cellclaw.agent
 
 import android.util.Log
@@ -28,7 +29,8 @@ class AgentLoop @Inject constructor(
     private val identity: Identity,
     private val autonomyPolicy: AutonomyPolicy,
     private val appConfig: AppConfig,
-    private val heartbeatManagerProvider: Provider<HeartbeatManager>
+    private val heartbeatManagerProvider: Provider<HeartbeatManager>,
+    private val sessionManager: SessionManager
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val json = Json { ignoreUnknownKeys = true }
@@ -43,10 +45,24 @@ class AgentLoop @Inject constructor(
     private var currentJob: Job? = null
     private var isHeartbeatRun = false
 
+    init {
+        scope.launch {
+            sessionManager.isActive.collect { active ->
+                if (!active) {
+                    stop()
+                }
+            }
+        }
+    }
+
     fun submitMessage(text: String) {
+        if (!sessionManager.isSessionActive()) return
+
         currentJob?.cancel()
         currentJob = scope.launch {
             try {
+                if (!sessionManager.isSessionActive()) return@launch
+
                 isHeartbeatRun = false
                 _state.value = AgentState.THINKING
                 conversationHistory.add(Message.user(text))
@@ -65,10 +81,11 @@ class AgentLoop @Inject constructor(
     }
 
     /**
-     * Submit a heartbeat prompt. Unlike submitMessage(), this does NOT cancel the
-     * current job. If the agent is busy, it reports SKIPPED_BUSY to the heartbeat manager.
+     * Submit a heartbeat prompt only while the user session is active.
      */
     fun submitHeartbeat(prompt: String) {
+        if (!sessionManager.isSessionActive()) return
+
         if (_state.value != AgentState.IDLE) {
             heartbeatManagerProvider.get().onHeartbeatResult(HeartbeatResult.SKIPPED_BUSY)
             return
@@ -76,9 +93,10 @@ class AgentLoop @Inject constructor(
 
         currentJob = scope.launch {
             try {
+                if (!sessionManager.isSessionActive()) return@launch
+
                 isHeartbeatRun = true
                 _state.value = AgentState.THINKING
-                // Add to in-memory history but do NOT persist to ConversationStore
                 conversationHistory.add(Message.user(prompt))
                 _events.emit(AgentEvent.HeartbeatStart)
                 runAgentLoop()
@@ -97,17 +115,27 @@ class AgentLoop @Inject constructor(
 
     fun stop() {
         currentJob?.cancel()
+        currentJob = null
+        isHeartbeatRun = false
         _state.value = AgentState.IDLE
     }
 
     fun pause() {
-        _state.value = AgentState.PAUSED
+        if (sessionManager.isSessionActive()) {
+            _state.value = AgentState.PAUSED
+        }
     }
 
     fun resume() {
+        if (!sessionManager.isSessionActive()) return
+
         if (_state.value == AgentState.PAUSED) {
             _state.value = AgentState.THINKING
-            currentJob = scope.launch { runAgentLoop() }
+            currentJob = scope.launch {
+                if (sessionManager.isSessionActive()) {
+                    runAgentLoop()
+                }
+            }
         }
     }
 
@@ -116,7 +144,14 @@ class AgentLoop @Inject constructor(
         val maxIterations = appConfig.maxIterations
         var hadToolCallsThisRun = false
 
-        while ((maxIterations == 0 || iterations < maxIterations) && _state.value == AgentState.THINKING) {
+        while (
+            iterations < maxIterations &&
+            _state.value == AgentState.THINKING &&
+            sessionManager.isSessionActive()
+        ) {
+            currentCoroutineContext().ensureActive()
+            if (!sessionManager.isSessionActive()) break
+
             iterations++
 
             val request = CompletionRequest(
@@ -126,9 +161,13 @@ class AgentLoop @Inject constructor(
                 maxTokens = 4096
             )
 
+            if (!sessionManager.isSessionActive()) break
+
             val response = providerManager.activeProvider().complete(request)
 
-            // Process response content
+            currentCoroutineContext().ensureActive()
+            if (!sessionManager.isSessionActive()) break
+
             val textParts = mutableListOf<String>()
             val toolCalls = mutableListOf<ContentBlock.ToolUse>()
 
@@ -136,10 +175,14 @@ class AgentLoop @Inject constructor(
                 when (block) {
                     is ContentBlock.Text -> {
                         if (block.thought) {
-                            if (!isHeartbeatRun) _events.emit(AgentEvent.ThinkingText(block.text))
+                            if (!isHeartbeatRun) {
+                                _events.emit(AgentEvent.ThinkingText(block.text))
+                            }
                         } else {
                             textParts.add(block.text)
-                            if (!isHeartbeatRun) _events.emit(AgentEvent.AssistantText(block.text))
+                            if (!isHeartbeatRun) {
+                                _events.emit(AgentEvent.AssistantText(block.text))
+                            }
                         }
                     }
                     is ContentBlock.ToolUse -> toolCalls.add(block)
@@ -147,21 +190,20 @@ class AgentLoop @Inject constructor(
                 }
             }
 
-            // Add assistant message to history
             conversationHistory.add(Message(Role.ASSISTANT, response.content))
 
-            // Only persist to ConversationStore for non-heartbeat runs,
-            // or for heartbeat runs where the agent took action
             if (textParts.isNotEmpty() && (!isHeartbeatRun || hadToolCallsThisRun)) {
                 conversationStore.addMessage("assistant", textParts.joinToString(""))
             }
 
-            // If no tool calls, we're done
-            Log.d(TAG, "Response: stopReason=${response.stopReason}, " +
-                "toolCalls=${toolCalls.size}, blocks=${response.content.size}, " +
-                "types=${response.content.map { it::class.simpleName }}")
+            Log.d(
+                TAG,
+                "Response: stopReason=${response.stopReason}, " +
+                    "toolCalls=${toolCalls.size}, blocks=${response.content.size}, " +
+                    "types=${response.content.map { it::class.simpleName }}"
+            )
+
             if (response.stopReason != StopReason.TOOL_USE || toolCalls.isEmpty()) {
-                // Handle heartbeat detection before transitioning to IDLE
                 if (isHeartbeatRun) {
                     val detection = HeartbeatDetector.analyze(textParts, hadToolCallsThisRun)
                     _events.emit(AgentEvent.HeartbeatComplete(detection))
@@ -170,46 +212,68 @@ class AgentLoop @Inject constructor(
                         heartbeatManagerProvider.get().clearActiveTaskContext()
                     }
 
-                    // Prune HEARTBEAT_OK exchanges from history to avoid context pollution
                     if (detection.heartbeatResult == HeartbeatResult.OK_NOTHING_TO_DO) {
                         pruneLastHeartbeatExchange()
                     }
 
                     heartbeatManagerProvider.get().onHeartbeatResult(detection.heartbeatResult)
                 }
+
                 _state.value = AgentState.IDLE
                 return
             }
 
-            // Execute tool calls
             hadToolCallsThisRun = true
             _state.value = AgentState.EXECUTING_TOOLS
             val toolResults = mutableListOf<ContentBlock>()
 
             for (call in toolCalls) {
-                if (!isHeartbeatRun) _events.emit(AgentEvent.ToolCallStart(call.name, call.input))
+                currentCoroutineContext().ensureActive()
+                if (!sessionManager.isSessionActive()) break
+
+                if (!isHeartbeatRun) {
+                    _events.emit(AgentEvent.ToolCallStart(call.name, call.input))
+                }
 
                 val tool = toolRegistry.get(call.name)
                 if (tool == null) {
-                    toolResults.add(ContentBlock.ToolResult(
-                        call.id, "Error: Unknown tool '${call.name}'", isError = true
-                    ))
+                    toolResults.add(
+                        ContentBlock.ToolResult(
+                            call.id,
+                            "Error: Unknown tool '${call.name}'",
+                            isError = true
+                        )
+                    )
                     continue
                 }
 
-                // Check approval
+                if (!sessionManager.isSessionActive()) break
+
                 val approved = checkApproval(call.name, call.input)
+
+                currentCoroutineContext().ensureActive()
+                if (!sessionManager.isSessionActive()) break
+
                 if (!approved) {
-                    toolResults.add(ContentBlock.ToolResult(
-                        call.id, "Tool execution denied by user", isError = true
-                    ))
-                    if (!isHeartbeatRun) _events.emit(AgentEvent.ToolCallDenied(call.name))
+                    toolResults.add(
+                        ContentBlock.ToolResult(
+                            call.id,
+                            "Tool execution denied by user",
+                            isError = true
+                        )
+                    )
+                    if (!isHeartbeatRun) {
+                        _events.emit(AgentEvent.ToolCallDenied(call.name))
+                    }
                     continue
                 }
 
-                // Execute
+                if (!sessionManager.isSessionActive()) break
+
                 val result = try {
                     tool.execute(call.input)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     ToolResult.error("Execution failed: ${e.message}")
                 }
@@ -220,15 +284,28 @@ class AgentLoop @Inject constructor(
                     result.error ?: "Unknown error"
                 }
 
-                toolResults.add(ContentBlock.ToolResult(
-                    call.id, resultStr, isError = !result.success
-                ))
-                if (!isHeartbeatRun) _events.emit(AgentEvent.ToolCallResult(call.name, result))
+                toolResults.add(
+                    ContentBlock.ToolResult(
+                        call.id,
+                        resultStr,
+                        isError = !result.success
+                    )
+                )
+
+                if (!isHeartbeatRun) {
+                    _events.emit(AgentEvent.ToolCallResult(call.name, result))
+                }
             }
 
-            // Add tool results to history
+            if (!sessionManager.isSessionActive()) break
+
             conversationHistory.add(Message(Role.USER, toolResults))
             _state.value = AgentState.THINKING
+        }
+
+        if (!sessionManager.isSessionActive()) {
+            _state.value = AgentState.IDLE
+            return
         }
 
         if (iterations >= maxIterations) {
@@ -240,14 +317,7 @@ class AgentLoop @Inject constructor(
         }
     }
 
-    /**
-     * Remove the last heartbeat prompt + response pair from conversation history.
-     * This mirrors OpenClaw's transcript pruning for HEARTBEAT_OK responses.
-     */
     private fun pruneLastHeartbeatExchange() {
-        // Walk backwards and remove the heartbeat user message + assistant response.
-        // There may be multiple messages if the agent did tool calls before responding.
-        // For a simple HEARTBEAT_OK (no tools), it's just 2 messages: user + assistant.
         if (conversationHistory.size >= 2) {
             val last = conversationHistory.last()
             val secondLast = conversationHistory[conversationHistory.size - 2]
@@ -259,6 +329,8 @@ class AgentLoop @Inject constructor(
     }
 
     private suspend fun checkApproval(toolName: String, params: JsonObject): Boolean {
+        if (!sessionManager.isSessionActive()) return false
+
         val policy = autonomyPolicy.getPolicy(toolName)
         return when (policy) {
             ToolApprovalPolicy.AUTO -> true
@@ -271,6 +343,7 @@ class AgentLoop @Inject constructor(
                     description = "Allow $toolName?"
                 )
                 val result = approvalQueue.request(request)
+                if (!sessionManager.isSessionActive()) return false
                 _state.value = AgentState.EXECUTING_TOOLS
                 result == ApprovalResult.APPROVED
             }
