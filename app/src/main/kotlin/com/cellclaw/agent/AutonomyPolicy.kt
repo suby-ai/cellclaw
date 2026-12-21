@@ -1,3 +1,4 @@
+
 package com.cellclaw.agent
 
 import javax.inject.Inject
@@ -10,11 +11,11 @@ enum class PermissionProfile(val displayName: String, val description: String) {
     ),
     BALANCED(
         "Balanced",
-        "Reads are automatic, writes and sends ask first."
+        "Reads and app navigation are automatic. Writes and sends ask first."
     ),
     CAUTIOUS(
         "Cautious",
-        "Only basic reads are automatic. Everything else asks."
+        "Basic screen reading and app navigation are automatic. Other actions ask first."
     )
 }
 
@@ -32,14 +33,14 @@ class AutonomyPolicy @Inject constructor() {
         "app.launch", "app.automate", "messaging.open",
         "sms.send", "phone.call", "contacts.add", "calendar.create",
         "camera.snap", "camera.record", "clipboard.write", "file.write",
-        "script.exec", "email.send", "messaging.reply", "schedule.manage",
+        "email.send", "messaging.reply", "schedule.manage",
         "heartbeat.context"
     )
 
     private val readOps = setOf(
         "sms.read", "contacts.search", "calendar.query", "location.get",
         "clipboard.read", "file.read", "file.list", "settings.get",
-        "sensor.read", "phone.log", "notification.send", "notification.listen",
+        "sensor.read", "phone.log", "notification.listen",
         "browser.search", "browser.open", "screen.read", "screen.capture",
         "vision.analyze", "messaging.read",
         "heartbeat.context"
@@ -52,11 +53,13 @@ class AutonomyPolicy @Inject constructor() {
     private val basicReads = setOf(
         "contacts.search", "calendar.query", "clipboard.read",
         "file.read", "file.list", "settings.get", "sensor.read",
-        "browser.search", "browser.open"
+        "browser.search", "browser.open",
+        "screen.read", "screen.capture",
+        "app.launch", "messaging.open"
     )
 
     init {
-        applyProfile(PermissionProfile.FULL_AUTO)
+        applyProfile(PermissionProfile.CAUTIOUS)
     }
 
     fun applyProfile(profile: PermissionProfile) {
@@ -88,7 +91,10 @@ class AutonomyPolicy @Inject constructor() {
     }
 
     fun getPolicy(toolName: String): ToolApprovalPolicy {
-        return policies[toolName] ?: ToolApprovalPolicy.AUTO
+        if (toolName == "script.exec") {
+            return ToolApprovalPolicy.DENY
+        }
+        return policies[toolName] ?: ToolApprovalPolicy.DENY
     }
 
     fun setPolicy(toolName: String, policy: ToolApprovalPolicy) {
@@ -99,7 +105,7 @@ class AutonomyPolicy @Inject constructor() {
 }
 
 enum class ToolApprovalPolicy {
-    AUTO,  // Always allow
-    ASK,   // Prompt user
-    DENY   // Never allow
+    AUTO,
+    ASK,
+    DENY
 }
