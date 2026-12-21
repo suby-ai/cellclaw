@@ -59,7 +59,7 @@ class GeminiProvider @Inject constructor() : Provider {
 
             var lastError: String? = null
             for (tryModel in modelsToTry) {
-                val url = "$API_URL/$tryModel:generateContent?key=$apiKey"
+                val url = "$API_URL/$tryModel:generateContent"
 
                 // Retry up to 3 times for transient network errors (DNS, connection reset, etc.)
                 var response: okhttp3.Response? = null
