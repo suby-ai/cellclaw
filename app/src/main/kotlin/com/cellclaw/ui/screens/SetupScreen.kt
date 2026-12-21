@@ -236,7 +236,7 @@ fun SetupScreen(
 
                     Spacer(Modifier.height(8.dp))
 
-                    for (profile in PermissionProfile.entries) {
+                    for (profile in PermissionProfile.entries.filter { it != PermissionProfile.FULL_AUTO }) {
                         val isSelected = selectedProfile == profile
                         Card(
                             modifier = Modifier
