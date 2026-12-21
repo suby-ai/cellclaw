@@ -20,10 +20,19 @@ class SettingsViewModel @Inject constructor(
     private val autonomyPolicy: AutonomyPolicy
 ) : ViewModel() {
 
-    private val _permissionProfile = MutableStateFlow(
-        try { PermissionProfile.valueOf(appConfig.permissionProfile) }
-        catch (_: Exception) { PermissionProfile.FULL_AUTO }
-    )
+    private val initialProfile = try {
+        PermissionProfile.valueOf(appConfig.permissionProfile)
+    } catch (_: Exception) {
+        PermissionProfile.CAUTIOUS
+    }.let {
+        if (it == PermissionProfile.FULL_AUTO) {
+            PermissionProfile.CAUTIOUS
+        } else {
+            it
+        }
+    }
+
+    private val _permissionProfile = MutableStateFlow(initialProfile)
     val permissionProfile: StateFlow<PermissionProfile> = _permissionProfile.asStateFlow()
 
     private val _activeProvider = MutableStateFlow(providerManager.activeType())
@@ -62,19 +71,27 @@ class SettingsViewModel @Inject constructor(
     private val _availableModels = MutableStateFlow(modelsForProvider(_activeProvider.value))
     val availableModels: StateFlow<List<String>> = _availableModels.asStateFlow()
 
+    init {
+        appConfig.permissionProfile = initialProfile.name
+        autonomyPolicy.applyProfile(initialProfile)
+        _policies.value = autonomyPolicy.allPolicies()
+    }
+
     private fun modelsForProvider(type: String): List<String> =
         providerManager.availableProviders().find { it.type == type }?.models ?: emptyList()
 
     fun switchProvider(type: String) {
         providerManager.switchProvider(type)
         _activeProvider.value = type
-        // Update model to the default for this provider
+
         val defaultModel = providerManager.availableProviders()
             .find { it.type == type }?.defaultModel ?: ""
+
         if (defaultModel.isNotEmpty()) {
             appConfig.model = defaultModel
             _model.value = defaultModel
         }
+
         _providers.value = providerManager.availableProviders()
         _availableModels.value = modelsForProvider(type)
     }
@@ -121,7 +138,7 @@ class SettingsViewModel @Inject constructor(
 
     fun setMaxIterations(value: Int) {
         appConfig.maxIterations = value
-        _maxIterations.value = value
+        _maxIterations.value = appConfig.maxIterations
     }
 
     fun setWakeWordEnabled(enabled: Boolean) {
@@ -130,9 +147,15 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun setPermissionProfile(profile: PermissionProfile) {
-        appConfig.permissionProfile = profile.name
-        autonomyPolicy.applyProfile(profile)
-        _permissionProfile.value = profile
+        val safeProfile = if (profile == PermissionProfile.FULL_AUTO) {
+            PermissionProfile.CAUTIOUS
+        } else {
+            profile
+        }
+
+        appConfig.permissionProfile = safeProfile.name
+        autonomyPolicy.applyProfile(safeProfile)
+        _permissionProfile.value = safeProfile
         _policies.value = autonomyPolicy.allPolicies()
     }
 
