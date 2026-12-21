@@ -21,13 +21,7 @@ class GeminiProvider @Inject constructor() : Provider {
     private var apiKey: String = ""
     private var model: String = DEFAULT_MODEL
 
-    /** Fallback models to try when the primary model returns 404 */
-    private val fallbackModels = listOf(
-        "gemini-3-flash-preview",
-        "gemini-3.1-pro-preview",
-        "gemini-2.5-flash",
-        "gemini-2.5-pro"
-    )
+    private val fallbackModels = emptyList<String>()
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
