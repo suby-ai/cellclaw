@@ -3,12 +3,12 @@ package com.cellclaw.agent
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Process
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -18,14 +18,14 @@ class SessionManager @Inject constructor(
 ) {
     private val preferences = context.getSharedPreferences(
         PREFS_NAME,
-        Context.MODE_PRIVATE or Context.MODE_MULTI_PROCESS
+        Context.MODE_PRIVATE
     )
 
     private val _isActive = MutableStateFlow(false)
     val isActive: StateFlow<Boolean> = _isActive.asStateFlow()
 
     init {
-        // A newly created main app process must never inherit an old session.
+        // Every fresh main process starts with the session switched OFF.
         preferences.edit()
             .putBoolean(KEY_ACTIVE, false)
             .remove(KEY_MAIN_PID)
@@ -86,31 +86,32 @@ class SessionManager @Inject constructor(
         const val KEY_MAIN_PID =
             "main_process_pid"
 
+        private const val PROVIDER_PATH = "active"
+
         /**
-         * Read the shared session state from either Android process.
-         * A session is valid only while the main app process that
-         * activated it is still alive.
+         * Read the session state through the main app process.
+         * This also works when called by the separate Accessibility process.
          */
         fun isSessionActive(context: Context): Boolean {
-            val prefs = context.getSharedPreferences(
-                PREFS_NAME,
-                Context.MODE_PRIVATE or Context.MODE_MULTI_PROCESS
+            val uri = Uri.parse(
+                "content://${context.packageName}.sessionstate/$PROVIDER_PATH"
             )
 
-            if (!prefs.getBoolean(KEY_ACTIVE, false)) return false
-
-            val pid = prefs.getInt(KEY_MAIN_PID, -1)
-            if (pid <= 0) return false
-
             return try {
-                val processFile = File("/proc/$pid/cmdline")
-                if (!processFile.exists()) return false
-
-                val processName = processFile.readText()
-                    .substringBefore('\u0000')
-                    .trim()
-
-                processName == context.packageName
+                context.contentResolver.query(
+                    uri,
+                    arrayOf("active"),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    if (!cursor.moveToFirst()) {
+                        false
+                    } else {
+                        val column = cursor.getColumnIndex("active")
+                        column >= 0 && cursor.getInt(column) == 1
+                    }
+                } ?: false
             } catch (_: Exception) {
                 false
             }
