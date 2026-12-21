@@ -76,7 +76,12 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.CellClaw"
         tools:targetApi="35">
-
+        
+        <!-- Shared session state for the Accessibility process -->
+        <provider
+            android:name=".agent.SessionStateProvider"
+            android:authorities="${applicationId}.sessionstate"
+            android:exported="false" />
         <activity
             android:name=".ui.MainActivity"
             android:exported="true"
