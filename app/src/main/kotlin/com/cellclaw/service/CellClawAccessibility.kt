@@ -1,5 +1,5 @@
 package com.cellclaw.service
-
+import com.cellclaw.agent.SessionManager
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.BroadcastReceiver
@@ -33,9 +33,17 @@ class CellClawAccessibility : AccessibilityService() {
             if (intent.action != ACTION_COMMAND) return
 
             val resultReceiver = intent.getParcelableExtra<ResultReceiver>("result_receiver")
-            val action = intent.getStringExtra("action") ?: return
+val action = intent.getStringExtra("action") ?: return
 
-            Log.d(TAG, "Received action: $action")
+if (!SessionManager.isSessionActive(context)) {
+    sendResult(
+        resultReceiver,
+        errorResult("Soli session is OFF. Accessibility action blocked.")
+    )
+    return
+}
+
+Log.d(TAG, "Received action: $action")
 
             val result = when (action) {
                 "tap" -> handleTap(
