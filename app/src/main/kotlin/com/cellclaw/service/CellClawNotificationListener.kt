@@ -1,5 +1,5 @@
 package com.cellclaw.service
-
+import com.cellclaw.agent.SessionManager
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
@@ -21,8 +21,11 @@ class CellClawNotificationListener : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        // Filter out our own notifications to avoid recursion
-        if (sbn.packageName == "com.cellclaw") return
+    // Do not read or store notifications while Soli is OFF
+    if (!SessionManager.isSessionActive(applicationContext)) return
+
+    // Filter out our own notifications to avoid recursion
+    if (sbn.packageName == "com.cellclaw") return
 
         val notification = sbn.notification ?: return
         val extras = notification.extras ?: return
