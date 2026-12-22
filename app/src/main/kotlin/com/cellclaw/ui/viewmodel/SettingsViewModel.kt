@@ -1,8 +1,10 @@
+
 package com.cellclaw.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import com.cellclaw.agent.AutonomyPolicy
 import com.cellclaw.agent.PermissionProfile
+import com.cellclaw.agent.SessionManager
 import com.cellclaw.agent.ToolApprovalPolicy
 import com.cellclaw.config.AppConfig
 import com.cellclaw.provider.ProviderInfo
@@ -17,7 +19,8 @@ import javax.inject.Inject
 class SettingsViewModel @Inject constructor(
     private val appConfig: AppConfig,
     private val providerManager: ProviderManager,
-    private val autonomyPolicy: AutonomyPolicy
+    private val autonomyPolicy: AutonomyPolicy,
+    private val sessionManager: SessionManager
 ) : ViewModel() {
 
     private val initialProfile = try {
@@ -47,7 +50,7 @@ class SettingsViewModel @Inject constructor(
     private val _userName = MutableStateFlow(appConfig.userName)
     val userName: StateFlow<String> = _userName.asStateFlow()
 
-    private val _autoStartOnBoot = MutableStateFlow(appConfig.autoStartOnBoot)
+    private val _autoStartOnBoot = MutableStateFlow(false)
     val autoStartOnBoot: StateFlow<Boolean> = _autoStartOnBoot.asStateFlow()
 
     private val _policies = MutableStateFlow(autonomyPolicy.allPolicies())
@@ -65,20 +68,33 @@ class SettingsViewModel @Inject constructor(
     private val _maxIterations = MutableStateFlow(appConfig.maxIterations)
     val maxIterations: StateFlow<Int> = _maxIterations.asStateFlow()
 
-    private val _wakeWordEnabled = MutableStateFlow(appConfig.wakeWordEnabled)
+    private val initialWakeWordEnabled =
+        appConfig.wakeWordEnabled && sessionManager.isSessionActive()
+
+    private val _wakeWordEnabled = MutableStateFlow(initialWakeWordEnabled)
     val wakeWordEnabled: StateFlow<Boolean> = _wakeWordEnabled.asStateFlow()
 
-    private val _availableModels = MutableStateFlow(modelsForProvider(_activeProvider.value))
+    private val _availableModels =
+        MutableStateFlow(modelsForProvider(_activeProvider.value))
     val availableModels: StateFlow<List<String>> = _availableModels.asStateFlow()
 
     init {
         appConfig.permissionProfile = initialProfile.name
         autonomyPolicy.applyProfile(initialProfile)
         _policies.value = autonomyPolicy.allPolicies()
+
+        // Boot-based automatic startup is deliberately disabled.
+        appConfig.autoStartOnBoot = false
+
+        // Wake-word detection cannot remain enabled while the session is OFF.
+        if (!sessionManager.isSessionActive()) {
+            appConfig.wakeWordEnabled = false
+        }
     }
 
     private fun modelsForProvider(type: String): List<String> =
-        providerManager.availableProviders().find { it.type == type }?.models ?: emptyList()
+        providerManager.availableProviders()
+            .find { it.type == type }?.models ?: emptyList()
 
     fun switchProvider(type: String) {
         providerManager.switchProvider(type)
@@ -117,8 +133,9 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun setAutoStartOnBoot(enabled: Boolean) {
-        appConfig.autoStartOnBoot = enabled
-        _autoStartOnBoot.value = enabled
+        // Automatic startup after reboot is not permitted.
+        appConfig.autoStartOnBoot = false
+        _autoStartOnBoot.value = false
     }
 
     fun setVoiceEnabled(enabled: Boolean) {
@@ -142,8 +159,10 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun setWakeWordEnabled(enabled: Boolean) {
-        appConfig.wakeWordEnabled = enabled
-        _wakeWordEnabled.value = enabled
+        val safeEnabled = enabled && sessionManager.isSessionActive()
+
+        appConfig.wakeWordEnabled = safeEnabled
+        _wakeWordEnabled.value = safeEnabled
     }
 
     fun setPermissionProfile(profile: PermissionProfile) {
@@ -161,11 +180,13 @@ class SettingsViewModel @Inject constructor(
 
     fun togglePolicy(toolName: String) {
         val current = autonomyPolicy.getPolicy(toolName)
+
         val next = when (current) {
             ToolApprovalPolicy.AUTO -> ToolApprovalPolicy.ASK
             ToolApprovalPolicy.ASK -> ToolApprovalPolicy.DENY
             ToolApprovalPolicy.DENY -> ToolApprovalPolicy.AUTO
         }
+
         autonomyPolicy.setPolicy(toolName, next)
         _policies.value = autonomyPolicy.allPolicies()
     }
