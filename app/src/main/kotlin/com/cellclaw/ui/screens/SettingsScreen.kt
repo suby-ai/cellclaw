@@ -1,3 +1,4 @@
+
 package com.cellclaw.ui.screens
 
 import android.content.Intent
@@ -40,7 +41,6 @@ fun SettingsScreen(
     val model by viewModel.model.collectAsState()
     val availableModels by viewModel.availableModels.collectAsState()
     val userName by viewModel.userName.collectAsState()
-    val autoStartOnBoot by viewModel.autoStartOnBoot.collectAsState()
     val policies by viewModel.policies.collectAsState()
     val voiceEnabled by viewModel.voiceEnabled.collectAsState()
     val autoSpeakResponses by viewModel.autoSpeakResponses.collectAsState()
@@ -69,7 +69,6 @@ fun SettingsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Provider section
             Text("AI Provider", style = MaterialTheme.typography.titleMedium)
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -121,24 +120,30 @@ fun SettingsScreen(
                             ApiKeyInput(
                                 providerType = provider.type,
                                 hasKey = provider.hasKey,
-                                onSave = { key -> viewModel.saveApiKey(provider.type, key) },
-                                onRemove = { viewModel.removeApiKey(provider.type) }
+                                onSave = { key ->
+                                    viewModel.saveApiKey(provider.type, key)
+                                },
+                                onRemove = {
+                                    viewModel.removeApiKey(provider.type)
+                                }
                             )
                         }
 
                         if (provider != providers.last()) {
-                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                            HorizontalDivider(
+                                modifier = Modifier.padding(vertical = 4.dp)
+                            )
                         }
                     }
                 }
             }
 
-            // Model section
             Text("Model", style = MaterialTheme.typography.titleMedium)
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     if (availableModels.isNotEmpty()) {
                         var expanded by remember { mutableStateOf(false) }
+
                         ExposedDropdownMenuBox(
                             expanded = expanded,
                             onExpandedChange = { expanded = it }
@@ -148,9 +153,14 @@ fun SettingsScreen(
                                 onValueChange = {},
                                 readOnly = true,
                                 label = { Text("Model") },
-                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) },
-                                modifier = Modifier.fillMaxWidth().menuAnchor()
+                                trailingIcon = {
+                                    ExposedDropdownMenuDefaults.TrailingIcon(expanded)
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .menuAnchor()
                             )
+
                             ExposedDropdownMenu(
                                 expanded = expanded,
                                 onDismissRequest = { expanded = false }
@@ -168,6 +178,7 @@ fun SettingsScreen(
                         }
                     } else {
                         var modelInput by remember { mutableStateOf(model) }
+
                         OutlinedTextField(
                             value = modelInput,
                             onValueChange = { modelInput = it },
@@ -175,8 +186,11 @@ fun SettingsScreen(
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true
                         )
+
                         if (modelInput != model) {
-                            TextButton(onClick = { viewModel.setModel(modelInput) }) {
+                            TextButton(
+                                onClick = { viewModel.setModel(modelInput) }
+                            ) {
                                 Text("Save")
                             }
                         }
@@ -184,11 +198,11 @@ fun SettingsScreen(
                 }
             }
 
-            // User section
             Text("User", style = MaterialTheme.typography.titleMedium)
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     var nameInput by remember { mutableStateOf(userName) }
+
                     OutlinedTextField(
                         value = nameInput,
                         onValueChange = { nameInput = it },
@@ -196,28 +210,39 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true
                     )
+
                     if (nameInput != userName) {
-                        TextButton(onClick = { viewModel.setUserName(nameInput) }) {
+                        TextButton(
+                            onClick = { viewModel.setUserName(nameInput) }
+                        ) {
                             Text("Save")
                         }
                     }
                 }
             }
 
-            // Agent section
             Text("Agent", style = MaterialTheme.typography.titleMedium)
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    var iterInput by remember { mutableStateOf(if (maxIterations == 0) "" else maxIterations.toString()) }
-                    Column {
-                        Text("Max iterations", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            "Limit how many turns the agent can take. Leave empty for unlimited.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                    var iterInput by remember {
+                        mutableStateOf(
+                            if (maxIterations == 0) ""
+                            else maxIterations.toString()
                         )
                     }
+
+                    Text(
+                        "Max iterations",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        "Limit how many turns the agent can take.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
                     Spacer(Modifier.height(8.dp))
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
@@ -228,13 +253,19 @@ fun SettingsScreen(
                                 iterInput = value.filter { it.isDigit() }
                             },
                             label = { Text("Max iterations") },
-                            placeholder = { Text("Unlimited") },
+                            placeholder = { Text("Default") },
                             modifier = Modifier.weight(1f),
                             singleLine = true
                         )
+
                         val parsed = iterInput.toIntOrNull() ?: 0
+
                         if (parsed != maxIterations) {
-                            TextButton(onClick = { viewModel.setMaxIterations(parsed) }) {
+                            TextButton(
+                                onClick = {
+                                    viewModel.setMaxIterations(parsed)
+                                }
+                            ) {
                                 Text("Save")
                             }
                         }
@@ -242,24 +273,21 @@ fun SettingsScreen(
                 }
             }
 
-            // Service section
             Text("Service", style = MaterialTheme.typography.titleMedium)
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Start on boot")
-                        Switch(
-                            checked = autoStartOnBoot,
-                            onCheckedChange = { viewModel.setAutoStartOnBoot(it) }
-                        )
-                    }
+                    Text(
+                        "Automatic startup is disabled.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        "Soli starts only when you explicitly turn the session ON.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
 
-            // Overlay section
             Text("Overlay", style = MaterialTheme.typography.titleMedium)
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -276,10 +304,13 @@ fun SettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+
                         Switch(
                             checked = overlayEnabled,
                             onCheckedChange = { enabled ->
-                                if (enabled && !Settings.canDrawOverlays(context)) {
+                                if (enabled &&
+                                    !Settings.canDrawOverlays(context)
+                                ) {
                                     val intent = Intent(
                                         Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                                         Uri.parse("package:${context.packageName}")
@@ -287,20 +318,30 @@ fun SettingsScreen(
                                     context.startActivity(intent)
                                 } else {
                                     viewModel.setOverlayEnabled(enabled)
+
                                     if (enabled) {
                                         context.startForegroundService(
-                                            Intent(context, OverlayService::class.java)
+                                            Intent(
+                                                context,
+                                                OverlayService::class.java
+                                            )
                                         )
                                     } else {
                                         context.stopService(
-                                            Intent(context, OverlayService::class.java)
+                                            Intent(
+                                                context,
+                                                OverlayService::class.java
+                                            )
                                         )
                                     }
                                 }
                             }
                         )
                     }
-                    if (overlayEnabled && !Settings.canDrawOverlays(context)) {
+
+                    if (overlayEnabled &&
+                        !Settings.canDrawOverlays(context)
+                    ) {
                         Text(
                             "Overlay permission required. Tap the toggle to grant.",
                             style = MaterialTheme.typography.bodySmall,
@@ -310,7 +351,6 @@ fun SettingsScreen(
                 }
             }
 
-            // Voice section
             Text("Voice", style = MaterialTheme.typography.titleMedium)
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -321,10 +361,14 @@ fun SettingsScreen(
                         Text("Enable voice input")
                         Switch(
                             checked = voiceEnabled,
-                            onCheckedChange = { viewModel.setVoiceEnabled(it) }
+                            onCheckedChange = {
+                                viewModel.setVoiceEnabled(it)
+                            }
                         )
                     }
+
                     Spacer(Modifier.height(8.dp))
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
@@ -332,13 +376,14 @@ fun SettingsScreen(
                         Text("Auto-speak responses")
                         Switch(
                             checked = autoSpeakResponses,
-                            onCheckedChange = { viewModel.setAutoSpeakResponses(it) }
+                            onCheckedChange = {
+                                viewModel.setAutoSpeakResponses(it)
+                            }
                         )
                     }
                 }
             }
 
-            // Wake Word section
             Text("Wake Word", style = MaterialTheme.typography.titleMedium)
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -350,24 +395,32 @@ fun SettingsScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Enable wake word")
                             Text(
-                                "Say \"CellClaw\" to activate voice commands",
+                                "Say \"Soli\" to activate voice commands",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+
                         Switch(
                             checked = wakeWordEnabled,
                             onCheckedChange = { enabled ->
                                 viewModel.setWakeWordEnabled(enabled)
+
                                 if (enabled) {
                                     context.startForegroundService(
-                                        Intent(context, WakeWordService::class.java).apply {
+                                        Intent(
+                                            context,
+                                            WakeWordService::class.java
+                                        ).apply {
                                             action = WakeWordService.ACTION_START
                                         }
                                     )
                                 } else {
                                     context.startService(
-                                        Intent(context, WakeWordService::class.java).apply {
+                                        Intent(
+                                            context,
+                                            WakeWordService::class.java
+                                        ).apply {
                                             action = WakeWordService.ACTION_STOP
                                         }
                                     )
@@ -375,6 +428,7 @@ fun SettingsScreen(
                             }
                         )
                     }
+
                     if (wakeWordEnabled) {
                         Spacer(Modifier.height(8.dp))
                         Text(
@@ -386,12 +440,19 @@ fun SettingsScreen(
                 }
             }
 
-            // Permission profile
-            Text("Permission Profile", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Permission Profile",
+                style = MaterialTheme.typography.titleMedium
+            )
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    for (profile in PermissionProfile.entries.filter { it != PermissionProfile.FULL_AUTO }) {
+                    for (
+                        profile in PermissionProfile.entries.filter {
+                            it != PermissionProfile.FULL_AUTO
+                        }
+                    ) {
                         val isActive = permissionProfile == profile
+
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -410,22 +471,28 @@ fun SettingsScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+
                             RadioButton(
                                 selected = isActive,
-                                onClick = { viewModel.setPermissionProfile(profile) }
+                                onClick = {
+                                    viewModel.setPermissionProfile(profile)
+                                }
                             )
                         }
                     }
                 }
             }
 
-            // Approval policies
-            Text("Tool Approval Policies", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Tool Approval Policies",
+                style = MaterialTheme.typography.titleMedium
+            )
             Text(
                 "Fine-tune individual tools. Switching profiles above resets these.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     for ((tool, policy) in policies.entries.sortedBy { it.key }) {
@@ -440,9 +507,12 @@ fun SettingsScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier.weight(1f)
                             )
+
                             PolicyChip(
                                 policy = policy,
-                                onToggle = { viewModel.togglePolicy(tool) }
+                                onToggle = {
+                                    viewModel.togglePolicy(tool)
+                                }
                             )
                         }
                     }
@@ -472,7 +542,9 @@ private fun ApiKeyInput(
                 value = newKey,
                 onValueChange = { newKey = it },
                 label = { Text("API Key") },
-                leadingIcon = { Icon(Icons.Default.Key, null) },
+                leadingIcon = {
+                    Icon(Icons.Default.Key, null)
+                },
                 trailingIcon = {
                     IconButton(onClick = { showKey = !showKey }) {
                         Icon(
@@ -482,18 +554,26 @@ private fun ApiKeyInput(
                         )
                     }
                 },
-                visualTransformation = if (showKey) VisualTransformation.None
-                else PasswordVisualTransformation(),
+                visualTransformation = if (showKey) {
+                    VisualTransformation.None
+                } else {
+                    PasswordVisualTransformation()
+                },
                 modifier = Modifier.weight(1f),
                 singleLine = true
             )
+
             if (newKey.length >= 10) {
                 IconButton(onClick = {
                     onSave(newKey)
                     newKey = ""
                     editing = false
                 }) {
-                    Icon(Icons.Default.Check, "Save", tint = MaterialTheme.colorScheme.primary)
+                    Icon(
+                        Icons.Default.Check,
+                        "Save",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
                 }
             }
         }
@@ -505,15 +585,23 @@ private fun ApiKeyInput(
             TextButton(onClick = { editing = true }) {
                 Text("Change Key")
             }
+
             IconButton(onClick = onRemove) {
-                Icon(Icons.Default.Delete, "Remove", tint = MaterialTheme.colorScheme.error)
+                Icon(
+                    Icons.Default.Delete,
+                    "Remove",
+                    tint = MaterialTheme.colorScheme.error
+                )
             }
         }
     }
 }
 
 @Composable
-private fun PolicyChip(policy: ToolApprovalPolicy, onToggle: () -> Unit) {
+private fun PolicyChip(
+    policy: ToolApprovalPolicy,
+    onToggle: () -> Unit
+) {
     FilterChip(
         selected = policy == ToolApprovalPolicy.AUTO,
         onClick = onToggle,
