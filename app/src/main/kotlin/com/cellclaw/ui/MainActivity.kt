@@ -102,8 +102,9 @@ class MainActivity : ComponentActivity() {
                                 Button(
                                     onClick = {
                                         if (sessionActive) {
-                                            // Switch OFF first, then stop services.
+                                            // Switch OFF first and clear background listening.
                                             sessionManager.endSession()
+                                            appConfig.wakeWordEnabled = false
 
                                             stopService(
                                                 Intent(
