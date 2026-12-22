@@ -34,7 +34,7 @@ class VoiceManager @Inject constructor(
     private var speechRecognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
-    private var recognizerStarting = false
+    private var recognitionInProgress = false
 
     private val _isListening = MutableStateFlow(false)
     val isListening: StateFlow<Boolean> = _isListening.asStateFlow()
@@ -55,11 +55,6 @@ class VoiceManager @Inject constructor(
 
     fun initialize() {
         onMainThread {
-            if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-                Log.w(TAG, "Speech recognition not available on this device")
-                return@onMainThread
-            }
-
             if (tts != null) return@onMainThread
 
             tts = TextToSpeech(context) { status ->
@@ -88,7 +83,6 @@ class VoiceManager @Inject constructor(
                                 }
                             }
                         )
-
                         Log.d(TAG, "TTS initialized successfully")
                     } else {
                         Log.e(TAG, "TTS initialization failed")
@@ -111,7 +105,12 @@ class VoiceManager @Inject constructor(
             return
         }
 
-        if (_isListening.value || recognizerStarting) return
+        if (recognitionInProgress) return
+
+        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+            Log.w(TAG, "Speech recognition is not available")
+            return
+        }
 
         try {
             speechRecognizer?.destroy()
@@ -119,12 +118,10 @@ class VoiceManager @Inject constructor(
 
             val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
             speechRecognizer = recognizer
-            recognizerStarting = true
+            recognitionInProgress = true
 
             recognizer.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
-                    recognizerStarting = false
-
                     if (sessionManager.isSessionActive()) {
                         _isListening.value = true
                         Log.d(TAG, "Ready for speech")
@@ -140,37 +137,33 @@ class VoiceManager @Inject constructor(
                 override fun onBufferReceived(buffer: ByteArray?) {}
 
                 override fun onEndOfSpeech() {
-                    _isListening.value = false
+                    // Keep recognitionInProgress true until final results or error.
                 }
 
                 override fun onError(error: Int) {
-                    recognizerStarting = false
+                    recognitionInProgress = false
                     _isListening.value = false
                     Log.w(TAG, "Recognition error: $error")
                 }
 
                 override fun onResults(results: Bundle?) {
-                    recognizerStarting = false
+                    recognitionInProgress = false
                     _isListening.value = false
 
                     if (!sessionManager.isSessionActive()) {
-                        Log.i(
-                            TAG,
-                            "Recognition result discarded: Soli session is OFF"
-                        )
+                        Log.i(TAG, "Recognition result discarded: session is OFF")
                         return
                     }
 
-                    val matches =
-                        results?.getStringArrayList(
-                            SpeechRecognizer.RESULTS_RECOGNITION
-                        )
-                    val text = matches?.firstOrNull()
+                    val matches = results?.getStringArrayList(
+                        SpeechRecognizer.RESULTS_RECOGNITION
+                    )
+                    val recognized = matches?.firstOrNull()
 
-                    if (!text.isNullOrBlank() &&
+                    if (!recognized.isNullOrBlank() &&
                         sessionManager.isSessionActive()
                     ) {
-                        _recognizedText.tryEmit(text)
+                        _recognizedText.tryEmit(recognized)
                         Log.d(TAG, "Voice command recognized")
                     }
                 }
@@ -199,7 +192,7 @@ class VoiceManager @Inject constructor(
 
             recognizer.startListening(intent)
         } catch (e: Exception) {
-            recognizerStarting = false
+            recognitionInProgress = false
             _isListening.value = false
             Log.e(TAG, "Failed to start listening: ${e.message}")
             stopListeningOnMainThread()
@@ -214,7 +207,7 @@ class VoiceManager @Inject constructor(
 
     private fun stopListeningOnMainThread() {
         try {
-            recognizerStarting = false
+            recognitionInProgress = false
             speechRecognizer?.cancel()
             speechRecognizer?.destroy()
             speechRecognizer = null
@@ -237,9 +230,8 @@ class VoiceManager @Inject constructor(
                 return@onMainThread
             }
 
-            val utteranceId = "cellclaw_${System.currentTimeMillis()}"
-
             if (sessionManager.isSessionActive()) {
+                val utteranceId = "soli_${System.currentTimeMillis()}"
                 tts?.speak(text, TextToSpeech.QUEUE_ADD, null, utteranceId)
             }
         }
