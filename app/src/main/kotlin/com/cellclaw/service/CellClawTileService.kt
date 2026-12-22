@@ -1,3 +1,4 @@
+
 package com.cellclaw.service
 
 import android.app.NotificationManager
@@ -9,6 +10,7 @@ import com.cellclaw.CellClawApp
 import com.cellclaw.R
 import com.cellclaw.agent.AgentLoop
 import com.cellclaw.agent.AgentState
+import com.cellclaw.agent.SessionManager
 import com.cellclaw.tools.ScreenCaptureTool
 import com.cellclaw.tools.VisionAnalyzeTool
 import dagger.hilt.EntryPoint
@@ -38,7 +40,10 @@ class CellClawTileService : TileService() {
     private val tileScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private fun getEntryPoint(): TileEntryPoint =
-        EntryPointAccessors.fromApplication(applicationContext, TileEntryPoint::class.java)
+        EntryPointAccessors.fromApplication(
+            applicationContext,
+            TileEntryPoint::class.java
+        )
 
     override fun onStartListening() {
         super.onStartListening()
@@ -48,31 +53,50 @@ class CellClawTileService : TileService() {
     override fun onClick() {
         super.onClick()
 
+        if (!SessionManager.isSessionActive(applicationContext)) {
+            updateTileState()
+            return
+        }
+
         val tile = qsTile ?: return
         val entryPoint = getEntryPoint()
         val agentLoop = entryPoint.agentLoop()
 
-        // Don't capture if agent isn't running
         if (agentLoop.state.value == AgentState.ERROR) {
             return
         }
 
-        // Set tile to capturing state
         tile.state = Tile.STATE_UNAVAILABLE
         tile.label = "Capturing..."
         tile.updateTile()
 
         tileScope.launch {
             try {
+                // Check again immediately before screen capture.
+                if (!SessionManager.isSessionActive(applicationContext)) {
+                    return@launch
+                }
+
                 val screenCapture = entryPoint.screenCaptureTool()
                 val visionAnalyze = entryPoint.visionAnalyzeTool()
 
                 val captureResult = screenCapture.execute(
-                    buildJsonObject { put("include_base64", false) }
+                    buildJsonObject {
+                        put("include_base64", false)
+                    }
                 )
+
                 if (!captureResult.success) {
-                    postResultNotification("Screenshot failed: ${captureResult.error}")
-                    restoreTile()
+                    if (SessionManager.isSessionActive(applicationContext)) {
+                        postResultNotification(
+                            "Screenshot failed: ${captureResult.error}"
+                        )
+                    }
+                    return@launch
+                }
+
+                // Do not analyze the screenshot if the session was switched OFF.
+                if (!SessionManager.isSessionActive(applicationContext)) {
                     return@launch
                 }
 
@@ -80,29 +104,43 @@ class CellClawTileService : TileService() {
                     (data as? JsonObject)?.get("file_path")
                         ?.let { (it as? JsonPrimitive)?.content }
                 }
+
                 if (filePath == null) {
                     postResultNotification("Screenshot failed: no file path")
-                    restoreTile()
                     return@launch
                 }
 
                 val analyzeResult = visionAnalyze.execute(buildJsonObject {
                     put("file_path", filePath)
-                    put("question", "Describe what you see on the screen. What app is open? What is the user looking at?")
+                    put(
+                        "question",
+                        "Describe what you see on the screen. What app is open? What is the user looking at?"
+                    )
                 })
+
+                if (!SessionManager.isSessionActive(applicationContext)) {
+                    return@launch
+                }
 
                 if (analyzeResult.success) {
                     val analysis = analyzeResult.data?.let { data ->
                         (data as? JsonObject)?.get("analysis")
                             ?.let { (it as? JsonPrimitive)?.content }
                     } ?: "Analysis complete"
+
                     postResultNotification(analysis)
                 } else {
-                    postResultNotification("Analysis failed: ${analyzeResult.error}")
+                    postResultNotification(
+                        "Analysis failed: ${analyzeResult.error}"
+                    )
                 }
+
             } catch (e: Exception) {
                 Log.e(TAG, "Tile screenshot+explain failed: ${e.message}")
-                postResultNotification("Error: ${e.message}")
+
+                if (SessionManager.isSessionActive(applicationContext)) {
+                    postResultNotification("Error: ${e.message}")
+                }
             } finally {
                 restoreTile()
             }
@@ -116,8 +154,17 @@ class CellClawTileService : TileService() {
 
     private fun updateTileState() {
         val tile = qsTile ?: return
+
+        if (!SessionManager.isSessionActive(applicationContext)) {
+            tile.state = Tile.STATE_INACTIVE
+            tile.label = "Soli OFF"
+            tile.updateTile()
+            return
+        }
+
         try {
             val agentLoop = getEntryPoint().agentLoop()
+
             when (agentLoop.state.value) {
                 AgentState.IDLE -> {
                     tile.state = Tile.STATE_ACTIVE
@@ -148,17 +195,22 @@ class CellClawTileService : TileService() {
             tile.state = Tile.STATE_INACTIVE
             tile.label = "CellClaw"
         }
+
         tile.updateTile()
     }
 
     private fun restoreTile() {
         try {
             updateTileState()
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+        }
     }
 
     private fun postResultNotification(text: String) {
-        val notification = NotificationCompat.Builder(this, CellClawApp.CHANNEL_ALERTS)
+        val notification = NotificationCompat.Builder(
+            this,
+            CellClawApp.CHANNEL_ALERTS
+        )
             .setContentTitle("Screen Analysis")
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
@@ -166,7 +218,9 @@ class CellClawTileService : TileService() {
             .setAutoCancel(true)
             .build()
 
-        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        val manager =
+            getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+
         manager.notify(TILE_NOTIFICATION_ID, notification)
     }
 
