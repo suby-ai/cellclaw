@@ -1,3 +1,4 @@
+
 package com.cellclaw.service.receivers
 
 import android.app.NotificationManager
@@ -10,6 +11,7 @@ import androidx.core.app.RemoteInput
 import com.cellclaw.CellClawApp
 import com.cellclaw.R
 import com.cellclaw.agent.AgentLoop
+import com.cellclaw.agent.SessionManager
 import com.cellclaw.approval.ApprovalQueue
 import com.cellclaw.approval.ApprovalResult
 import com.cellclaw.tools.ScreenCaptureTool
@@ -21,6 +23,8 @@ import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -36,17 +40,28 @@ class NotificationActionReceiver : BroadcastReceiver() {
     }
 
     override fun onReceive(context: Context, intent: Intent) {
+
+        // Block every notification action while Soli is OFF.
+        if (!SessionManager.isSessionActive(context.applicationContext)) {
+            Log.d(TAG, "Notification action blocked: Soli session is OFF")
+            return
+        }
+
         val entryPoint = EntryPointAccessors.fromApplication(
-            context.applicationContext, ReceiverEntryPoint::class.java
+            context.applicationContext,
+            ReceiverEntryPoint::class.java
         )
 
         when (intent.action) {
             ACTION_REPLY -> handleReply(context, intent, entryPoint)
-            ACTION_SCREENSHOT_EXPLAIN -> handleScreenshotExplain(context, entryPoint)
+            ACTION_SCREENSHOT_EXPLAIN ->
+                handleScreenshotExplain(context, entryPoint)
+
             ACTION_APPROVE_ALL -> {
                 entryPoint.approvalQueue().respondAll(ApprovalResult.APPROVED)
                 Log.d(TAG, "Approved all pending requests")
             }
+
             ACTION_DENY_ALL -> {
                 entryPoint.approvalQueue().respondAll(ApprovalResult.DENIED)
                 Log.d(TAG, "Denied all pending requests")
@@ -54,56 +69,106 @@ class NotificationActionReceiver : BroadcastReceiver() {
         }
     }
 
-    private fun handleReply(context: Context, intent: Intent, entryPoint: ReceiverEntryPoint) {
+    private fun handleReply(
+        context: Context,
+        intent: Intent,
+        entryPoint: ReceiverEntryPoint
+    ) {
+        if (!SessionManager.isSessionActive(context.applicationContext)) return
+
         val remoteInput = RemoteInput.getResultsFromIntent(intent)
         val text = remoteInput?.getCharSequence(KEY_REPLY)?.toString()
+
         if (text.isNullOrBlank()) return
 
-        Log.d(TAG, "Reply received: $text")
+        if (!SessionManager.isSessionActive(context.applicationContext)) return
+
+        Log.d(TAG, "Reply received")
         entryPoint.agentLoop().submitMessage(text)
     }
 
-    private fun handleScreenshotExplain(context: Context, entryPoint: ReceiverEntryPoint) {
+    private fun handleScreenshotExplain(
+        context: Context,
+        entryPoint: ReceiverEntryPoint
+    ) {
+        if (!SessionManager.isSessionActive(context.applicationContext)) return
+
         val pendingResult = goAsync()
+
         CoroutineScope(Dispatchers.IO).launch {
             try {
+                if (!SessionManager.isSessionActive(context.applicationContext)) {
+                    return@launch
+                }
+
                 val screenCapture = entryPoint.screenCaptureTool()
                 val visionAnalyze = entryPoint.visionAnalyzeTool()
 
                 val captureResult = screenCapture.execute(
-                    buildJsonObject { put("include_base64", false) }
+                    buildJsonObject {
+                        put("include_base64", false)
+                    }
                 )
+
+                if (!SessionManager.isSessionActive(context.applicationContext)) {
+                    return@launch
+                }
+
                 if (!captureResult.success) {
-                    postResultNotification(context, "Screenshot failed: ${captureResult.error}")
+                    postResultNotification(
+                        context,
+                        "Screenshot failed: ${captureResult.error}"
+                    )
                     return@launch
                 }
 
                 val filePath = captureResult.data?.let { data ->
-                    (data as? kotlinx.serialization.json.JsonObject)?.get("file_path")
-                        ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+                    (data as? JsonObject)?.get("file_path")
+                        ?.let { (it as? JsonPrimitive)?.content }
                 }
+
                 if (filePath == null) {
                     postResultNotification(context, "Screenshot failed: no file path")
                     return@launch
                 }
 
+                // Check again before sending screen content for AI analysis.
+                if (!SessionManager.isSessionActive(context.applicationContext)) {
+                    return@launch
+                }
+
                 val analyzeResult = visionAnalyze.execute(buildJsonObject {
                     put("file_path", filePath)
-                    put("question", "Describe what you see on the screen. What app is open? What is the user looking at?")
+                    put(
+                        "question",
+                        "Describe what you see on the screen. What app is open? What is the user looking at?"
+                    )
                 })
+
+                if (!SessionManager.isSessionActive(context.applicationContext)) {
+                    return@launch
+                }
 
                 if (analyzeResult.success) {
                     val analysis = analyzeResult.data?.let { data ->
-                        (data as? kotlinx.serialization.json.JsonObject)?.get("analysis")
-                            ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+                        (data as? JsonObject)?.get("analysis")
+                            ?.let { (it as? JsonPrimitive)?.content }
                     } ?: "Analysis complete"
+
                     postResultNotification(context, analysis)
                 } else {
-                    postResultNotification(context, "Analysis failed: ${analyzeResult.error}")
+                    postResultNotification(
+                        context,
+                        "Analysis failed: ${analyzeResult.error}"
+                    )
                 }
+
             } catch (e: Exception) {
                 Log.e(TAG, "Screenshot explain failed: ${e.message}")
-                postResultNotification(context, "Error: ${e.message}")
+
+                if (SessionManager.isSessionActive(context.applicationContext)) {
+                    postResultNotification(context, "Error: ${e.message}")
+                }
             } finally {
                 pendingResult.finish()
             }
@@ -111,7 +176,10 @@ class NotificationActionReceiver : BroadcastReceiver() {
     }
 
     private fun postResultNotification(context: Context, text: String) {
-        val notification = NotificationCompat.Builder(context, CellClawApp.CHANNEL_ALERTS)
+        val notification = NotificationCompat.Builder(
+            context,
+            CellClawApp.CHANNEL_ALERTS
+        )
             .setContentTitle("Screen Analysis")
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
@@ -119,16 +187,21 @@ class NotificationActionReceiver : BroadcastReceiver() {
             .setAutoCancel(true)
             .build()
 
-        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val manager = context.getSystemService(
+            Context.NOTIFICATION_SERVICE
+        ) as NotificationManager
+
         manager.notify(EXPLAIN_NOTIFICATION_ID, notification)
     }
 
     companion object {
         private const val TAG = "NotifActionReceiver"
+
         const val ACTION_REPLY = "com.cellclaw.NOTIFICATION_REPLY"
         const val ACTION_SCREENSHOT_EXPLAIN = "com.cellclaw.SCREENSHOT_EXPLAIN"
         const val ACTION_APPROVE_ALL = "com.cellclaw.APPROVE_ALL"
         const val ACTION_DENY_ALL = "com.cellclaw.DENY_ALL"
+
         const val KEY_REPLY = "key_reply_text"
         const val EXPLAIN_NOTIFICATION_ID = 100
     }
