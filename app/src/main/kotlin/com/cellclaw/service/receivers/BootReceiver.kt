@@ -1,41 +1,36 @@
+
 package com.cellclaw.service.receivers
 
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
-import com.cellclaw.service.CellClawService
-import com.cellclaw.wakeword.WakeWordService
 
+/**
+ * Soli starts OFF after every device reboot.
+ * The user must explicitly turn the session ON from MainActivity.
+ */
 class BootReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
 
-        Log.d(TAG, "Device booted, checking auto-start preference")
+        // Deliberately do not start AI, wake-word, or background services.
+        // A fresh Soli session must always be started manually by the user.
+        val prefs = context.getSharedPreferences(
+            "cellclaw_config",
+            Context.MODE_PRIVATE
+        )
 
-        val prefs = context.getSharedPreferences("cellclaw_config", Context.MODE_PRIVATE)
-        val autoStart = prefs.getBoolean("auto_start_boot", false)
+        prefs.edit()
+            .putBoolean("auto_start_boot", false)
+            .putBoolean("wake_word_enabled", false)
+            .apply()
 
-        if (autoStart) {
-            Log.d(TAG, "Auto-starting CellClaw service")
-            val serviceIntent = Intent(context, CellClawService::class.java).apply {
-                action = CellClawService.ACTION_START
-            }
-            context.startForegroundService(serviceIntent)
-        }
-
-        val wakeWordEnabled = prefs.getBoolean("wake_word_enabled", false)
-        if (wakeWordEnabled) {
-            Log.d(TAG, "Auto-starting WakeWord service")
-            val wakeWordIntent = Intent(context, WakeWordService::class.java).apply {
-                action = WakeWordService.ACTION_START
-            }
-            context.startForegroundService(wakeWordIntent)
-        }
+        Log.i(TAG, "Device rebooted. Soli remains OFF until manually enabled.")
     }
 
     companion object {
-        private const val TAG = "BootReceiver"
+        private const val TAG = "SoliBootReceiver"
     }
 }
