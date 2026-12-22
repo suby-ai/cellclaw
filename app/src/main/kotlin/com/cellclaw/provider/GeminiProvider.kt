@@ -20,7 +20,10 @@ class GeminiProvider @Inject constructor() : Provider {
 
     override val name = "gemini"
 
+    @Volatile
     private var apiKey: String = ""
+
+    @Volatile
     private var model: String = DEFAULT_MODEL
 
     private val client = OkHttpClient.Builder()
@@ -39,50 +42,74 @@ class GeminiProvider @Inject constructor() : Provider {
         this.model = model
     }
 
-    override suspend fun complete(request: CompletionRequest): CompletionResponse =
-        withContext(Dispatchers.IO) {
-            val body = buildRequestBody(request)
-            val url = "$API_URL/$model:generateContent"
+    override suspend fun complete(
+        request: CompletionRequest
+    ): CompletionResponse = withContext(Dispatchers.IO) {
 
-            for (attempt in 1..3) {
-                try {
-                    val httpRequest = Request.Builder()
-                        .url(url)
-                        .addHeader("x-goog-api-key", apiKey)
-                        .addHeader("Content-Type", "application/json")
-                        .post(body.toRequestBody("application/json".toMediaType()))
-                        .build()
+        val requestApiKey = apiKey
+        val requestModel = model
 
-                    val response = client.newCall(httpRequest).execute()
-
-                    response.use { resp ->
-                        val responseBody = resp.body?.string()
-                            ?: throw ProviderException("Empty Gemini response")
-
-                        if (!resp.isSuccessful) {
-                            throw ProviderException(
-                                "Gemini API returned HTTP ${resp.code}"
-                            )
-                        }
-
-                        return@withContext parseResponse(
-                            json.parseToJsonElement(responseBody).jsonObject
-                        )
-                    }
-                } catch (e: IOException) {
-                    if (attempt == 3) {
-                        throw ProviderException(
-                            "Gemini network request failed after 3 attempts"
-                        )
-                    }
-                    delay(1000L * attempt)
-                }
-            }
-
-            throw ProviderException("Gemini request could not be completed")
+        if (requestApiKey.isBlank()) {
+            throw ProviderException("Gemini API key is not configured")
         }
 
-    override fun stream(request: CompletionRequest): Flow<StreamEvent> = flow {
+        val body = buildRequestBody(request)
+
+        // Each request owns its own tool-name mapping.
+        // This prevents concurrent requests from overwriting each other.
+        val toolNameMap = request.tools.associate {
+            it.name.replace(".", "_") to it.name
+        }
+
+        val url = "$API_URL/$requestModel:generateContent"
+
+        for (attempt in 1..3) {
+            try {
+                val httpRequest = Request.Builder()
+                    .url(url)
+                    .addHeader("x-goog-api-key", requestApiKey)
+                    .addHeader("Content-Type", "application/json")
+                    .post(
+                        body.toRequestBody(
+                            "application/json".toMediaType()
+                        )
+                    )
+                    .build()
+
+                val response = client.newCall(httpRequest).execute()
+
+                response.use { resp ->
+                    val responseBody = resp.body?.string()
+                        ?: throw ProviderException("Empty Gemini response")
+
+                    if (!resp.isSuccessful) {
+                        throw ProviderException(
+                            "Gemini API returned HTTP ${resp.code}"
+                        )
+                    }
+
+                    return@withContext parseResponse(
+                        json.parseToJsonElement(responseBody).jsonObject,
+                        toolNameMap
+                    )
+                }
+            } catch (e: IOException) {
+                if (attempt == 3) {
+                    throw ProviderException(
+                        "Gemini network request failed after 3 attempts"
+                    )
+                }
+
+                delay(1000L * attempt)
+            }
+        }
+
+        throw ProviderException("Gemini request could not be completed")
+    }
+
+    override fun stream(
+        request: CompletionRequest
+    ): Flow<StreamEvent> = flow {
         try {
             val response = complete(request)
 
@@ -94,7 +121,12 @@ class GeminiProvider @Inject constructor() : Provider {
                         }
 
                     is ContentBlock.ToolUse ->
-                        emit(StreamEvent.ToolUseStart(block.id, block.name))
+                        emit(
+                            StreamEvent.ToolUseStart(
+                                block.id,
+                                block.name
+                            )
+                        )
 
                     else -> {}
                 }
@@ -102,15 +134,17 @@ class GeminiProvider @Inject constructor() : Provider {
 
             emit(StreamEvent.Complete(response))
         } catch (e: Exception) {
-            emit(StreamEvent.Error(e.message ?: "Gemini request failed"))
+            emit(
+                StreamEvent.Error(
+                    e.message ?: "Gemini request failed"
+                )
+            )
         }
     }.flowOn(Dispatchers.IO)
 
-    // Maps sanitized Gemini function names back to original tool names.
-    private val toolNameMap = mutableMapOf<String, String>()
-
-    private fun buildRequestBody(request: CompletionRequest): String {
-        toolNameMap.clear()
+    private fun buildRequestBody(
+        request: CompletionRequest
+    ): String {
 
         return json.encodeToString(
             JsonObject.serializer(),
@@ -135,52 +169,60 @@ class GeminiProvider @Inject constructor() : Provider {
                             putJsonArray("parts") {
                                 for (block in msg.content) {
                                     when (block) {
-                                        is ContentBlock.Text -> add(buildJsonObject {
-                                            if (block.thought) {
-                                                put("text", "")
-                                                put("thought", true)
+                                        is ContentBlock.Text ->
+                                            add(buildJsonObject {
+                                                if (block.thought) {
+                                                    put("text", "")
+                                                    put("thought", true)
+
+                                                    block.thoughtSignature?.let {
+                                                        put("thoughtSignature", it)
+                                                    }
+                                                } else {
+                                                    put("text", block.text)
+
+                                                    block.thoughtSignature?.let {
+                                                        put("thoughtSignature", it)
+                                                    }
+                                                }
+                                            })
+
+                                        is ContentBlock.ToolUse ->
+                                            add(buildJsonObject {
+                                                putJsonObject("functionCall") {
+                                                    put(
+                                                        "name",
+                                                        block.name.replace(".", "_")
+                                                    )
+                                                    put("args", block.input)
+                                                }
+
                                                 block.thoughtSignature?.let {
                                                     put("thoughtSignature", it)
                                                 }
-                                            } else {
-                                                put("text", block.text)
-                                                block.thoughtSignature?.let {
-                                                    put("thoughtSignature", it)
+                                            })
+
+                                        is ContentBlock.ToolResult ->
+                                            add(buildJsonObject {
+                                                putJsonObject("functionResponse") {
+                                                    put(
+                                                        "name",
+                                                        block.toolUseId.replace(".", "_")
+                                                    )
+
+                                                    putJsonObject("response") {
+                                                        put("content", block.content)
+                                                    }
                                                 }
-                                            }
-                                        })
+                                            })
 
-                                        is ContentBlock.ToolUse -> add(buildJsonObject {
-                                            putJsonObject("functionCall") {
-                                                put(
-                                                    "name",
-                                                    block.name.replace(".", "_")
-                                                )
-                                                put("args", block.input)
-                                            }
-                                            block.thoughtSignature?.let {
-                                                put("thoughtSignature", it)
-                                            }
-                                        })
-
-                                        is ContentBlock.ToolResult -> add(buildJsonObject {
-                                            putJsonObject("functionResponse") {
-                                                put(
-                                                    "name",
-                                                    block.toolUseId.replace(".", "_")
-                                                )
-                                                putJsonObject("response") {
-                                                    put("content", block.content)
+                                        is ContentBlock.Image ->
+                                            add(buildJsonObject {
+                                                putJsonObject("inlineData") {
+                                                    put("mimeType", block.mediaType)
+                                                    put("data", block.base64Data)
                                                 }
-                                            }
-                                        })
-
-                                        is ContentBlock.Image -> add(buildJsonObject {
-                                            putJsonObject("inlineData") {
-                                                put("mimeType", block.mediaType)
-                                                put("data", block.base64Data)
-                                            }
-                                        })
+                                            })
                                     }
                                 }
                             }
@@ -194,7 +236,6 @@ class GeminiProvider @Inject constructor() : Provider {
                             putJsonArray("function_declarations") {
                                 for (tool in request.tools) {
                                     val sanitized = tool.name.replace(".", "_")
-                                    toolNameMap[sanitized] = tool.name
 
                                     add(buildJsonObject {
                                         put("name", sanitized)
@@ -212,6 +253,7 @@ class GeminiProvider @Inject constructor() : Provider {
                                                             "type",
                                                             prop.type.uppercase()
                                                         )
+
                                                         put(
                                                             "description",
                                                             prop.description
@@ -250,7 +292,11 @@ class GeminiProvider @Inject constructor() : Provider {
         )
     }
 
-    private fun parseResponse(obj: JsonObject): CompletionResponse {
+    private fun parseResponse(
+        obj: JsonObject,
+        toolNameMap: Map<String, String>
+    ): CompletionResponse {
+
         val candidates = obj["candidates"]?.jsonArray
             ?: return CompletionResponse(emptyList(), StopReason.ERROR)
 
