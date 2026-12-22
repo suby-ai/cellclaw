@@ -4,6 +4,8 @@ package com.cellclaw.voice
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -27,9 +29,12 @@ class VoiceManager @Inject constructor(
     @ApplicationContext private val context: Context,
     private val sessionManager: SessionManager
 ) {
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     private var speechRecognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var recognizerStarting = false
 
     private val _isListening = MutableStateFlow(false)
     val isListening: StateFlow<Boolean> = _isListening.asStateFlow()
@@ -40,70 +45,98 @@ class VoiceManager @Inject constructor(
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
 
-    fun initialize() {
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            Log.w(TAG, "Speech recognition not available on this device")
-            return
+    private fun onMainThread(action: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            action()
+        } else {
+            mainHandler.post(action)
         }
+    }
 
-        if (tts != null || ttsReady) return
+    fun initialize() {
+        onMainThread {
+            if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+                Log.w(TAG, "Speech recognition not available on this device")
+                return@onMainThread
+            }
 
-        tts = TextToSpeech(context) { status ->
-            ttsReady = status == TextToSpeech.SUCCESS
+            if (tts != null) return@onMainThread
 
-            if (ttsReady) {
-                tts?.language = Locale.getDefault()
-                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(utteranceId: String?) {
-                        if (sessionManager.isSessionActive()) {
-                            _isSpeaking.value = true
-                        } else {
-                            stopSpeaking()
-                        }
+            tts = TextToSpeech(context) { status ->
+                onMainThread {
+                    ttsReady = status == TextToSpeech.SUCCESS
+
+                    if (ttsReady) {
+                        tts?.language = Locale.getDefault()
+                        tts?.setOnUtteranceProgressListener(
+                            object : UtteranceProgressListener() {
+                                override fun onStart(utteranceId: String?) {
+                                    if (sessionManager.isSessionActive()) {
+                                        _isSpeaking.value = true
+                                    } else {
+                                        stopSpeakingOnMainThread()
+                                    }
+                                }
+
+                                override fun onDone(utteranceId: String?) {
+                                    _isSpeaking.value = false
+                                }
+
+                                @Deprecated("Deprecated in API")
+                                override fun onError(utteranceId: String?) {
+                                    _isSpeaking.value = false
+                                }
+                            }
+                        )
+
+                        Log.d(TAG, "TTS initialized successfully")
+                    } else {
+                        Log.e(TAG, "TTS initialization failed")
                     }
-
-                    override fun onDone(utteranceId: String?) {
-                        _isSpeaking.value = false
-                    }
-
-                    @Deprecated("Deprecated in API")
-                    override fun onError(utteranceId: String?) {
-                        _isSpeaking.value = false
-                    }
-                })
-
-                Log.d(TAG, "TTS initialized successfully")
-            } else {
-                Log.e(TAG, "TTS initialization failed")
+                }
             }
         }
     }
 
     fun startListening() {
+        onMainThread {
+            startListeningOnMainThread()
+        }
+    }
+
+    private fun startListeningOnMainThread() {
         if (!sessionManager.isSessionActive()) {
             Log.i(TAG, "Voice input blocked: Soli session is OFF")
-            stopListening()
+            stopListeningOnMainThread()
             return
         }
 
-        if (_isListening.value) return
+        if (_isListening.value || recognizerStarting) return
 
         try {
             speechRecognizer?.destroy()
-            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context)
+            speechRecognizer = null
 
-            speechRecognizer?.setRecognitionListener(object : RecognitionListener {
+            val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
+            speechRecognizer = recognizer
+            recognizerStarting = true
+
+            recognizer.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
+                    recognizerStarting = false
+
                     if (sessionManager.isSessionActive()) {
                         _isListening.value = true
                         Log.d(TAG, "Ready for speech")
                     } else {
-                        stopListening()
+                        stopListeningOnMainThread()
                     }
                 }
 
                 override fun onBeginningOfSpeech() {}
+
                 override fun onRmsChanged(rmsdB: Float) {}
+
                 override fun onBufferReceived(buffer: ByteArray?) {}
 
                 override fun onEndOfSpeech() {
@@ -111,34 +144,44 @@ class VoiceManager @Inject constructor(
                 }
 
                 override fun onError(error: Int) {
+                    recognizerStarting = false
                     _isListening.value = false
                     Log.w(TAG, "Recognition error: $error")
                 }
 
                 override fun onResults(results: Bundle?) {
+                    recognizerStarting = false
                     _isListening.value = false
 
                     if (!sessionManager.isSessionActive()) {
-                        Log.i(TAG, "Recognition result discarded: Soli session is OFF")
+                        Log.i(
+                            TAG,
+                            "Recognition result discarded: Soli session is OFF"
+                        )
                         return
                     }
 
                     val matches =
-                        results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        results?.getStringArrayList(
+                            SpeechRecognizer.RESULTS_RECOGNITION
+                        )
                     val text = matches?.firstOrNull()
 
-                    if (!text.isNullOrBlank() && sessionManager.isSessionActive()) {
+                    if (!text.isNullOrBlank() &&
+                        sessionManager.isSessionActive()
+                    ) {
                         _recognizedText.tryEmit(text)
                         Log.d(TAG, "Voice command recognized")
                     }
                 }
 
                 override fun onPartialResults(partialResults: Bundle?) {}
+
                 override fun onEvent(eventType: Int, params: Bundle?) {}
             })
 
             if (!sessionManager.isSessionActive()) {
-                stopListening()
+                stopListeningOnMainThread()
                 return
             }
 
@@ -147,20 +190,31 @@ class VoiceManager @Inject constructor(
                     RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                     RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
                 )
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+                putExtra(
+                    RecognizerIntent.EXTRA_LANGUAGE,
+                    Locale.getDefault()
+                )
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             }
 
-            speechRecognizer?.startListening(intent)
+            recognizer.startListening(intent)
         } catch (e: Exception) {
+            recognizerStarting = false
             _isListening.value = false
             Log.e(TAG, "Failed to start listening: ${e.message}")
+            stopListeningOnMainThread()
         }
     }
 
     fun stopListening() {
+        onMainThread {
+            stopListeningOnMainThread()
+        }
+    }
+
+    private fun stopListeningOnMainThread() {
         try {
-            speechRecognizer?.stopListening()
+            recognizerStarting = false
             speechRecognizer?.cancel()
             speechRecognizer?.destroy()
             speechRecognizer = null
@@ -171,25 +225,33 @@ class VoiceManager @Inject constructor(
     }
 
     fun speak(text: String) {
-        if (!sessionManager.isSessionActive()) {
-            Log.i(TAG, "Speech output blocked: Soli session is OFF")
-            stopSpeaking()
-            return
-        }
+        onMainThread {
+            if (!sessionManager.isSessionActive()) {
+                Log.i(TAG, "Speech output blocked: Soli session is OFF")
+                stopSpeakingOnMainThread()
+                return@onMainThread
+            }
 
-        if (!ttsReady) {
-            Log.w(TAG, "TTS not ready")
-            return
-        }
+            if (!ttsReady) {
+                Log.w(TAG, "TTS not ready")
+                return@onMainThread
+            }
 
-        val utteranceId = "cellclaw_${System.currentTimeMillis()}"
+            val utteranceId = "cellclaw_${System.currentTimeMillis()}"
 
-        if (sessionManager.isSessionActive()) {
-            tts?.speak(text, TextToSpeech.QUEUE_ADD, null, utteranceId)
+            if (sessionManager.isSessionActive()) {
+                tts?.speak(text, TextToSpeech.QUEUE_ADD, null, utteranceId)
+            }
         }
     }
 
     fun stopSpeaking() {
+        onMainThread {
+            stopSpeakingOnMainThread()
+        }
+    }
+
+    private fun stopSpeakingOnMainThread() {
         try {
             tts?.stop()
             _isSpeaking.value = false
@@ -199,15 +261,17 @@ class VoiceManager @Inject constructor(
     }
 
     fun destroy() {
-        stopListening()
-        stopSpeaking()
+        onMainThread {
+            stopListeningOnMainThread()
+            stopSpeakingOnMainThread()
 
-        tts?.shutdown()
-        tts = null
-        ttsReady = false
+            tts?.shutdown()
+            tts = null
+            ttsReady = false
 
-        _isListening.value = false
-        _isSpeaking.value = false
+            _isListening.value = false
+            _isSpeaking.value = false
+        }
     }
 
     companion object {
